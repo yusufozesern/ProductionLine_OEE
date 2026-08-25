@@ -1,0 +1,127 @@
+// ============================================================================
+// FC_Simulation [FC1]
+// Production line process simulation for the OEE demo.
+// Generates production counts, rejects, faults, energy and process values
+// (power, sealing temperature) so the OEE calculation and HMI/dashboard
+// have realistic live data without physical hardware.
+// Language: SCL (Structured Control Language)
+// ============================================================================
+
+// === START A NEW BATCH ===
+// When the line is started again after the previous batch finished (target
+// reached) or after a fault, reset all counters/timers so a clean batch begins.
+IF "DB_ProductionData".Conveyor_Running
+   AND ("DB_ProductionData".Production_Count >= "DB_ProductionData".Planned_Count
+        OR "DB_ProductionData".Machine_Fault)
+   AND "DB_ProductionData".Planned_Count > 0 THEN
+    "DB_ProductionData".Production_Count := 0;
+    "DB_ProductionData".Reject_Count := 0;
+    "DB_ProductionData".Run_Time := 0.0;
+    "DB_ProductionData".Stop_Time := 0.0;
+    "DB_ProductionData".Energy_kWh := 0.0;
+    "DB_ProductionData".Timer_Acc := 0.0;
+    "DB_ProductionData".OEE_Availability := 0.0;
+    "DB_ProductionData".OEE_Performance := 0.0;
+    "DB_ProductionData".OEE_Quality := 0.0;
+    "DB_ProductionData".OEE_Overall := 0.0;
+    "DB_ProductionData".Machine_Fault := FALSE;
+    "DB_ProductionData".Fault_Triggered := FALSE;
+END_IF;
+
+// === FAULT INTERLOCK ===
+// While a machine fault is active the conveyor cannot run.
+IF "DB_ProductionData".Machine_Fault THEN
+    "DB_ProductionData".Conveyor_Running := FALSE;
+END_IF;
+
+// === AUTOMATIC PLANNED_TIME CALCULATION ===
+// Operator only enters the target quantity; planned time is derived from
+// target quantity * cycle time.
+IF "DB_ProductionData".Planned_Count > 0 AND "DB_ProductionData".Cycle_Time > 0.0 THEN
+    "DB_ProductionData".Planned_Time :=
+        INT_TO_REAL("DB_ProductionData".Planned_Count) * "DB_ProductionData".Cycle_Time;
+END_IF;
+
+// === AUTOMATIC STOP ===
+// Stop the line automatically once the target quantity is reached.
+IF "DB_ProductionData".Production_Count >= "DB_ProductionData".Planned_Count
+   AND "DB_ProductionData".Planned_Count > 0 THEN
+    "DB_ProductionData".Conveyor_Running := FALSE;
+END_IF;
+
+// === PRODUCTION SIMULATION ===
+IF "DB_ProductionData".Conveyor_Running THEN
+    "DB_ProductionData".Run_Time := "DB_ProductionData".Run_Time + 0.1;
+    "DB_ProductionData".Conveyor_Speed := 2.5;
+
+    "DB_ProductionData".Timer_Acc := "DB_ProductionData".Timer_Acc + 0.1;
+
+    // One product is produced every Cycle_Time seconds.
+    IF "DB_ProductionData".Timer_Acc >= "DB_ProductionData".Cycle_Time THEN
+        "DB_ProductionData".Filling_Active := TRUE;
+        "DB_ProductionData".Labeling_Active := TRUE;
+        "DB_ProductionData".Production_Count := "DB_ProductionData".Production_Count + 1;
+
+        // One reject every 50 products.
+        IF ("DB_ProductionData".Production_Count MOD 50) = 0 THEN
+            "DB_ProductionData".Reject_Count := "DB_ProductionData".Reject_Count + 1;
+        END_IF;
+
+        // One fault every 200 products (one-shot via Fault_Triggered flag).
+        IF ("DB_ProductionData".Production_Count MOD 200) = 0
+           AND "DB_ProductionData".Production_Count > 0
+           AND "DB_ProductionData".Fault_Triggered = FALSE THEN
+            "DB_ProductionData".Machine_Fault := TRUE;
+            "DB_ProductionData".Fault_Triggered := TRUE;
+        END_IF;
+
+        // Keep the fractional remainder for accurate timing.
+        "DB_ProductionData".Timer_Acc := "DB_ProductionData".Timer_Acc - "DB_ProductionData".Cycle_Time;
+    ELSE
+        "DB_ProductionData".Filling_Active := FALSE;
+        "DB_ProductionData".Labeling_Active := FALSE;
+    END_IF;
+
+    // Energy while running (~15 kW).
+    "DB_ProductionData".Energy_kWh := "DB_ProductionData".Energy_kWh + (15.0 * 0.1 / 3600.0);
+ELSE
+    "DB_ProductionData".Conveyor_Speed := 0.0;
+    "DB_ProductionData".Filling_Active := FALSE;
+    "DB_ProductionData".Labeling_Active := FALSE;
+    "DB_ProductionData".Stop_Time := "DB_ProductionData".Stop_Time + 0.1;
+
+    // Standby energy while stopped (~2 kW).
+    "DB_ProductionData".Energy_kWh := "DB_ProductionData".Energy_kWh + (2.0 * 0.1 / 3600.0);
+END_IF;
+
+// === PROCESS SIMULATION (for trend curves) ===
+// Superimposed sine waves give realistic looking instantaneous power and
+// sealing temperature signals for the trend screen and dashboard charts.
+IF "DB_ProductionData".Conveyor_Running THEN
+    "DB_ProductionData".Instant_Power_kW := 15.0
+        + SIN("DB_ProductionData".Run_Time * 0.5) * 2.0
+        + SIN("DB_ProductionData".Run_Time * 1.7) * 1.0;
+
+    "DB_ProductionData".Sealing_Temp := 185.0
+        + SIN("DB_ProductionData".Run_Time * 0.3) * 2.0
+        + SIN("DB_ProductionData".Run_Time * 2.1) * 0.8;
+ELSE
+    "DB_ProductionData".Instant_Power_kW := 2.0;
+    "DB_ProductionData".Sealing_Temp := 25.0;
+END_IF;
+
+// === FAULT ONE-SHOT RESET ===
+// Clear the one-shot flag once past the fault boundary so the next 200th
+// product can trigger again.
+IF ("DB_ProductionData".Production_Count MOD 200) <> 0 THEN
+    "DB_ProductionData".Fault_Triggered := FALSE;
+END_IF;
+
+// === ALARM WORD ===
+// Bit 0 mirrors the machine fault. A Word tag is used because WinCC Comfort
+// discrete alarms require a Word/Int trigger tag, not a Bool.
+IF "DB_ProductionData".Machine_Fault THEN
+    "DB_ProductionData".Alarm_Word := WORD#16#0001;
+ELSE
+    "DB_ProductionData".Alarm_Word := WORD#16#0000;
+END_IF;

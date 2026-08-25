@@ -1,0 +1,50 @@
+// ============================================================================
+// FC_OEE_Calc [FC2]
+// Calculates OEE (Overall Equipment Effectiveness) from the live production
+// data. OEE = Availability x Performance x Quality.
+// Language: SCL (Structured Control Language)
+// ============================================================================
+
+// === AVAILABILITY ===
+// Run time as a fraction of planned time. Capped at 100%.
+IF "DB_ProductionData".Planned_Time > 0.0 THEN
+    "DB_ProductionData".OEE_Availability :=
+        ("DB_ProductionData".Run_Time / "DB_ProductionData".Planned_Time) * 100.0;
+    IF "DB_ProductionData".OEE_Availability > 100.0 THEN
+        "DB_ProductionData".OEE_Availability := 100.0;
+    END_IF;
+ELSE
+    "DB_ProductionData".OEE_Availability := 0.0;
+END_IF;
+
+// === PERFORMANCE ===
+// Actual output vs. the theoretical output for the elapsed run time.
+// (produced * cycle_time) / run_time. Capped at 100%.
+IF "DB_ProductionData".Run_Time > 0.0 AND "DB_ProductionData".Cycle_Time > 0.0 THEN
+    "DB_ProductionData".OEE_Performance :=
+        (INT_TO_REAL("DB_ProductionData".Production_Count)
+        * "DB_ProductionData".Cycle_Time
+        / "DB_ProductionData".Run_Time) * 100.0;
+    IF "DB_ProductionData".OEE_Performance > 100.0 THEN
+        "DB_ProductionData".OEE_Performance := 100.0;
+    END_IF;
+ELSE
+    "DB_ProductionData".OEE_Performance := 0.0;
+END_IF;
+
+// === QUALITY ===
+// Good parts as a fraction of total produced.
+IF "DB_ProductionData".Production_Count > 0 THEN
+    "DB_ProductionData".OEE_Quality :=
+        INT_TO_REAL("DB_ProductionData".Production_Count - "DB_ProductionData".Reject_Count)
+        / INT_TO_REAL("DB_ProductionData".Production_Count) * 100.0;
+ELSE
+    "DB_ProductionData".OEE_Quality := 0.0;
+END_IF;
+
+// === OVERALL OEE ===
+// Product of the three factors, expressed as a percentage.
+"DB_ProductionData".OEE_Overall :=
+    ("DB_ProductionData".OEE_Availability / 100.0)
+    * ("DB_ProductionData".OEE_Performance / 100.0)
+    * ("DB_ProductionData".OEE_Quality / 100.0) * 100.0;
